@@ -2,6 +2,9 @@
 /**
  * mcp_server.php – MCP-Schnittstelle zum GFF-Gutachten „Ist die AfD verfassungswidrig?“
  *
+ * MCP 2026-07-28 (ohne initialize, server/discover, Kopfzeilen Mcp-Method/Mcp-Name) und die älteren Fassungen
+ * ab 2025-03-26 an derselben Adresse (seit 1.12.2026).
+ *
  * Transport „Streamable HTTP“ in der einfachsten Form (wie bei plenarprotokolle.digital):
  * jede Nachricht ein POST mit einem JSON-RPC-Objekt, jede Antwort ein JSON-Objekt,
  * keine Sitzungen, kein Ereignisstrom. Nur lesend, ohne Anmeldung.
@@ -15,9 +18,11 @@
 declare(strict_types=1);
 require_once __DIR__ . '/db.php';
 
+const AFD_VERSIONEN_NEU  = ['2026-07-28'];   // ohne initialize: Version und Fähigkeiten in jeder Anfrage (params._meta)
+const AFD_CACHE_MS      = 3600000;          // ttlMs für tools/list und server/discover
 const AFD_VERSIONEN      = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const AFD_NAME           = 'afd-gutachten-gff';
-const AFD_VERSION        = '0.3.1';
+const AFD_VERSION        = '0.4.0';
 /** Icons für Clients (MCP 2025-11-25, Implementation.icons): Sprechblase mit Waage auf Rostrot. */
 const AFD_ICONS = [
     ['src' => 'https://poc.deutschkaemer.info/afd-gutachten/favicon.svg', 'mimeType' => 'image/svg+xml', 'sizes' => ['any']],
@@ -59,10 +64,6 @@ function afd_mcp_bedienen(): never
         header('Allow: GET, POST');
         afd_http(405, null);
     }
-    $pv = (string)($_SERVER['HTTP_MCP_PROTOCOL_VERSION'] ?? '');
-    if ($pv !== '' && !in_array($pv, AFD_VERSIONEN, true)) {
-        afd_http(400, ['jsonrpc' => '2.0', 'error' => ['code' => -32600, 'message' => "Protokollversion $pv wird nicht unterstützt"]]);
-    }
     try {
         $n = json_decode((string)file_get_contents('php://input', false, null, 0, 1_000_000), true, 64, JSON_THROW_ON_ERROR);
     } catch (JsonException) {
@@ -70,6 +71,15 @@ function afd_mcp_bedienen(): never
     }
     if (!is_array($n) || array_is_list($n)) {
         afd_http(400, ['jsonrpc' => '2.0', 'id' => null, 'error' => ['code' => -32600, 'message' => 'Erwartet wird genau ein JSON-RPC-Objekt']]);
+    }
+    // Protokollversion: Kopfzeile (nach initialize bzw. ab 2026-07-28 bei jeder Anfrage) und params._meta
+    $pv = trim((string)($_SERVER['HTTP_MCP_PROTOCOL_VERSION'] ?? ''));
+    $params = is_array($n['params'] ?? null) ? $n['params'] : [];
+    $meta = is_array($params['_meta'] ?? null) ? $params['_meta'] : [];
+    $metaV = isset($meta['io.modelcontextprotocol/protocolVersion']) ? (string)$meta['io.modelcontextprotocol/protocolVersion'] : '';
+    if ($pv !== '' && !in_array($pv, afd_alle_versionen(), true)) afd_versionsfehler($n['id'] ?? null, $pv);
+    if ($metaV !== '' || in_array($pv, AFD_VERSIONEN_NEU, true) || ($n['method'] ?? '') === 'server/discover') {
+        afd_bedienen_neu($n, $params, $meta, $metaV, $pv);
     }
     if (!array_key_exists('id', $n) || !isset($n['method'])) {
         afd_http(202, null);
@@ -113,11 +123,85 @@ function afd_initialize(array $p): array
     return [
         'protocolVersion' => in_array($v, AFD_VERSIONEN, true) ? $v : AFD_VERSIONEN[0],
         'capabilities'    => ['tools' => ['listChanged' => false]],
-        'serverInfo'      => ['name' => AFD_NAME, 'title' => 'Rede mit dem AfD-Gutachten', 'version' => AFD_VERSION,
-                              'websiteUrl' => 'https://poc.deutschkaemer.info/afd-gutachten/',
-                              'icons' => AFD_ICONS],
+        'serverInfo'      => afd_serverinfo(),
         'instructions'    => afd_anleitung(),
     ];
+}
+
+function afd_serverinfo(): array
+{
+    return ['name' => AFD_NAME, 'title' => 'Rede mit dem AfD-Gutachten', 'version' => AFD_VERSION,
+                              'websiteUrl' => 'https://poc.deutschkaemer.info/afd-gutachten/',
+                              'icons' => AFD_ICONS];
+}
+
+/** Alle unterstützten Protokollfassungen, neueste zuerst. */
+function afd_alle_versionen(): array
+{
+    return array_merge(AFD_VERSIONEN_NEU, AFD_VERSIONEN);
+}
+
+/** 400 mit UnsupportedProtocolVersion (-32022) und der Liste der unterstützten Fassungen. */
+function afd_versionsfehler(mixed $id, string $gewuenscht): never
+{
+    afd_http(400, ['jsonrpc' => '2.0', 'id' => $id, 'error' => ['code' => -32022, 'message' => 'Unsupported protocol version',
+        'data' => ['supported' => afd_alle_versionen(), 'requested' => $gewuenscht]]]);
+}
+
+/** Kopfzeile Mcp-Name: Nicht-ASCII-Namen kommen als =?base64?…?= */
+function afd_kopf_name(string $wert): string
+{
+    $wert = trim($wert);
+    if (preg_match('/^=\?base64\?(.*)\?=$/s', $wert, $m)) {
+        $d = base64_decode($m[1], true);
+        return $d === false ? $wert : $d;
+    }
+    return $wert;
+}
+
+/**
+ * Anfrage nach MCP 2026-07-28: zustandslos, Version und Fähigkeiten in params._meta; die Kopfzeilen
+ * MCP-Protocol-Version, Mcp-Method und (tools/call) Mcp-Name müssen zum Inhalt passen (sonst 400/-32020).
+ * server/discover liefert Fassungen, Fähigkeiten und Anleitung; Ergebnisse tragen resultType.
+ */
+function afd_bedienen_neu(array $n, array $p, array $meta, string $metaV, string $pv): never
+{
+    $id = $n['id'] ?? null;
+    $m  = (string)($n['method'] ?? '');
+    $fehler = static function (int $status, int $code, string $text) use ($id): never {
+        afd_http($status, ['jsonrpc' => '2.0', 'id' => $id, 'error' => ['code' => $code, 'message' => $text]]);
+    };
+    if (!array_key_exists('id', $n) || $m === '') afd_http(202, null);
+    if ($metaV === '') $fehler(400, -32602, 'Missing required _meta field io.modelcontextprotocol/protocolVersion');
+    if (!in_array($metaV, AFD_VERSIONEN_NEU, true)) afd_versionsfehler($id, $metaV);
+    if (!is_array($meta['io.modelcontextprotocol/clientCapabilities'] ?? null)) {
+        $fehler(400, -32602, 'Missing required _meta field io.modelcontextprotocol/clientCapabilities');
+    }
+    if ($pv !== $metaV) $fehler(400, -32020, "Header mismatch: MCP-Protocol-Version header value '$pv' does not match body value '$metaV'");
+    $hm = trim((string)($_SERVER['HTTP_MCP_METHOD'] ?? ''));
+    if ($hm !== $m) $fehler(400, -32020, "Header mismatch: Mcp-Method header value '$hm' does not match body value '$m'");
+    if (in_array($m, ['tools/call', 'resources/read', 'prompts/get'], true)) {
+        $hn = afd_kopf_name((string)($_SERVER['HTTP_MCP_NAME'] ?? ''));
+        $bn = (string)($m === 'resources/read' ? ($p['uri'] ?? '') : ($p['name'] ?? ''));
+        if ($hn !== $bn) $fehler(400, -32020, "Header mismatch: Mcp-Name header value '$hn' does not match body value '$bn'");
+    }
+    $cache = ['ttlMs' => AFD_CACHE_MS, 'cacheScope' => 'public'];
+    try {
+        $erg = match ($m) {
+            'server/discover' => ['supportedVersions' => afd_alle_versionen(), 'capabilities' => ['tools' => new stdClass()],
+                                  'instructions' => afd_anleitung()] + $cache,
+            'tools/list'      => ['tools' => afd_werkzeugliste()] + $cache,
+            'tools/call'      => afd_aufruf($p),
+            default           => $fehler(404, -32601, "Method not found: $m"),
+        };
+    } catch (AfdFehler $e) {
+        $fehler($e->getCode() === -32602 ? 400 : 200, $e->getCode(), $e->getMessage());
+    } catch (Throwable $e) {
+        error_log('afd mcp (2026-07-28): ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
+        $fehler(500, -32603, 'Interner Fehler');
+    }
+    afd_http(200, ['jsonrpc' => '2.0', 'id' => $id,
+        'result' => ['resultType' => 'complete'] + $erg + ['_meta' => ['io.modelcontextprotocol/serverInfo' => afd_serverinfo()]]]);
 }
 
 function afd_anleitung(): string

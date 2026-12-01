@@ -37,7 +37,7 @@ Die Schnittstelle gibt dem Modell Regeln für die Antwort mit: Es soll nur wiede
 1. **Aufbereitung:** Die PDF wird einmal ausgelesen. Das Layout liefert Seitenzahlen, Überschriften, Fußnoten und Belegzitate. Das Ergebnis geht als Tabellen in MariaDB ([docs/aufbereitung.md](docs/aufbereitung.md)).
 2. **Vektoren:** Jeder Absatz wird mit Qwen3-Embedding-0.6B eingebettet. Zusätzlich hat ein lokales Sprachmodell zu jedem Absatz drei bis fünf Fragen geschrieben, die er beantwortet. Insgesamt sind das 45.775 Fragen, und auch sie werden eingebettet.
 3. **Suche:** `bedeutung_suchen` vergleicht die Frage der Nutzerin oder des Nutzers mit den erzeugten Fragen, mit dem Originaltext und mit dem Volltextindex. Die drei Ranglisten werden zusammengeführt. Gegenüber der reinen Vektorsuche landet die passende Stelle bei den Testfragen deutlich öfter auf Platz 1 ([docs/suche.md](docs/suche.md)).
-4. **Schnittstelle:** `mcp_server.php` spricht MCP über Streamable HTTP (Protokoll 2025-11-25, 2025-06-18 und 2025-03-26). Ein Konto ist nicht nötig, und es wird nur lesend zugegriffen.
+4. **Schnittstelle:** `mcp_server.php` spricht MCP über Streamable HTTP (Protokoll 2026-07-28 ohne Sitzungsaufbau sowie 2025-11-25, 2025-06-18 und 2025-03-26). Ein Konto ist nicht nötig, und es wird nur lesend zugegriffen.
 
 ## Verzeichnisse
 

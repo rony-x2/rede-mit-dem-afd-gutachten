@@ -2,11 +2,13 @@
 
 ## Protokoll
 
-- MCP über **Streamable HTTP** an `https://poc.deutschkaemer.info/afd-gutachten/mcp`. Unterstützt werden die Protokollversionen 2025-11-25, 2025-06-18 und 2025-03-26.
+- MCP über **Streamable HTTP** an `https://poc.deutschkaemer.info/afd-gutachten/mcp`. Unterstützt werden die Protokollversionen 2026-07-28, 2025-11-25, 2025-06-18 und 2025-03-26, alle an derselben Adresse.
+- **Ab 2026-07-28** ohne `initialize`: Jede Anfrage nennt Protokollversion und Fähigkeiten des Clients in `params._meta` (`io.modelcontextprotocol/protocolVersion`, `io.modelcontextprotocol/clientCapabilities`), dazu die Kopfzeilen `MCP-Protocol-Version`, `Mcp-Method` und bei `tools/call` `Mcp-Name`. Passen Kopfzeile und Inhalt nicht zusammen, antwortet der Server mit 400 und Fehler -32020. `server/discover` liefert die unterstützten Fassungen, die Fähigkeiten und die Anleitung für das Modell; `server/discover` und `tools/list` dürfen eine Stunde zwischengespeichert werden (`ttlMs`, `cacheScope: public`). Jedes Ergebnis trägt `resultType: complete` und in `_meta` die Angaben zum Server.
+- **Bis 2025-11-25** wie bisher mit `initialize`. Eine nicht unterstützte Fassung beantwortet der Server mit 400, Fehler -32022 und der Liste der unterstützten Fassungen.
 - Nur `POST`. Ein `GET` im Browser zeigt eine Infoseite, ein `GET` mit `Accept: text/event-stream` liefert 405, weil der Server keinen Rückkanal anbietet.
 - Keine Anmeldung und keine Sitzung, jeder Aufruf steht für sich.
 - Alle Werkzeuge sind als `readOnlyHint` gekennzeichnet. Clients müssen einzelne Aufrufe deshalb nicht freigeben lassen.
-- `serverInfo` enthält Titel, Webseite und Zeichen (`icons`, ab Protokoll 2025-11-25). Claude zeigt das Zeichen beim Connector an.
+- `serverInfo` (ab 2026-07-28 in `_meta`) enthält Titel, Version, Webseite und Zeichen (`icons`, ab Protokoll 2025-11-25). Claude zeigt das Zeichen beim Connector an.
 
 ## Werkzeuge
 
